@@ -58,8 +58,26 @@ export default function Footer() {
         </div>
       </div>
       <div className="container footer__bottom">
-        <span>© {new Date().getFullYear()} Rizwan Stationer. All rights reserved.</span>
-        <span>Made in Lahore</span>
+        <span>© {new Date().getFullYear()} Rizwan Stationer. All rights reserved. · Made in Lahore</span>
+        <a
+          className="footer__credit"
+          href="https://www.nextvision-technologies.com/"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Powered by Next Vision Technologies (opens in a new tab)"
+        >
+          <span className="footer__credit-label">Powered by</span>
+          <svg className="footer__credit-logo" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+            <defs>
+              <linearGradient id="nvt-grad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0" stopColor="#8b5cf6" />
+                <stop offset="1" stopColor="#ec4899" />
+              </linearGradient>
+            </defs>
+            <path d="M4 21V3h3.6l8.8 11.6V3H20v18h-3.6L7.6 9.4V21z" fill="url(#nvt-grad)" />
+          </svg>
+          <span className="footer__credit-name">Next Vision Technologies</span>
+        </a>
       </div>
     </footer>
   );
