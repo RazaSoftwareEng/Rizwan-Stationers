@@ -5,6 +5,11 @@
 
 [build.environment]
   NODE_VERSION = "20"
+  # Appwrite (public values — what visitors may do is set by permissions in Appwrite).
+  # Vite bakes these into the site at build time. Never put the API key here.
+  VITE_APPWRITE_ENDPOINT = "https://sgp.cloud.appwrite.io/v1"
+  VITE_APPWRITE_PROJECT_ID = "6b335409000f7e447db1"
+  VITE_ORDERS_ONLINE = "true"
 
 # Single-page app: let React Router handle every path (e.g. /shop, /product/…)
 [[redirects]]
