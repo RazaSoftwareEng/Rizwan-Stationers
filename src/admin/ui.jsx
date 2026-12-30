@@ -49,6 +49,13 @@ const icons = {
   check: <path d="M5 12.5l4.5 4.5L19 7.5" />,
   arrow: <path d="M5 12h14M13 6l6 6-6 6" />,
   edit: <path d="M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4" />,
+  // magic wand: remove background
+  wand: (
+    <>
+      <path d="M4 20L15 9M13 7l2 2" />
+      <path d="M17 3v3M15.5 4.5h3M20 9v2M19 10h2M10 3v2M9 4h2" />
+    </>
+  ),
   star: <path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8-4.3-4.1 5.9-.9z" />,
   trash: <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" />,
   alert: (

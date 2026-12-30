@@ -2,10 +2,7 @@ import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 import { posts } from "./src/data/posts.js";
 
-// The shop's product API. The site always calls it as same-origin /api/… —
-// the Vite dev server (below) and Netlify (public/_redirects) forward those paths here,
-// so the browser never makes a cross-origin call and the API needs no CORS setup.
-const API_ORIGIN = "https://api.qomunix.com";
+import { Client, TablesDB, Query } from "node-appwrite";
 
 const slugify = (s) =>
   String(s || "")
@@ -14,37 +11,48 @@ const slugify = (s) =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
 
-// Product and category pages for the sitemap, read from the product API at build time.
-// If the API can't be reached the build still succeeds, just without those pages.
-async function catalogPages(apiBase, warn) {
-  if (!apiBase) {
-    warn("No API address — product pages left out of sitemap.xml");
+// Product and category pages for the sitemap, read from Appwrite at build time
+// (products are publicly readable, so no API key is needed).
+// If Appwrite can't be reached the build still succeeds, just without those pages.
+async function catalogPages(appwrite, warn) {
+  if (!appwrite.endpoint || !appwrite.project) {
+    warn("VITE_APPWRITE_ENDPOINT / VITE_APPWRITE_PROJECT_ID not set — product pages left out of sitemap.xml");
     return [];
   }
   try {
-    const res = await fetch(`${apiBase}/api/public/products/`, { signal: AbortSignal.timeout(8000) });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    const list = Array.isArray(data) ? data : data.results || [];
+    const db = new TablesDB(new Client().setEndpoint(appwrite.endpoint).setProject(appwrite.project));
+    const list = [];
+    let cursor = null;
+    while (list.length < 10000) {
+      const page = await db.listRows({
+        databaseId: appwrite.database,
+        tableId: "products",
+        queries: [Query.select(["$id", "name", "category", "$updatedAt"]), Query.limit(100), ...(cursor ? [Query.cursorAfter(cursor)] : [])],
+        total: false,
+      });
+      list.push(...page.rows);
+      if (page.rows.length < 100) break;
+      cursor = page.rows[page.rows.length - 1].$id;
+    }
     const cats = [...new Set(list.map((p) => slugify(p.category || "Other")))];
     return [
       ...cats.map((c) => ({ path: `/shop?cat=${c}`, priority: "0.8", changefreq: "weekly" })),
       ...list.map((p) => ({
-        path: `/product/${slugify(p.name) || "product"}-${p.id}`,
+        path: `/product/${slugify(p.name) || "product"}-${p.$id}`,
         priority: "0.8",
         changefreq: "weekly",
-        lastmod: (p.updated_at || "").slice(0, 10) || undefined,
+        lastmod: (p.$updatedAt || "").slice(0, 10) || undefined,
       })),
     ];
   } catch (err) {
-    warn(`Could not read products from ${apiBase} (${err.message}) — product pages left out of sitemap.xml`);
+    warn(`Could not read products from Appwrite (${err.message}) — product pages left out of sitemap.xml`);
     return [];
   }
 }
 
 // Writes sitemap.xml and robots.txt into the build.
 // The site address comes from SITE_URL, or Netlify's own URL variable during a Netlify build.
-function seoFiles(apiBase) {
+function seoFiles(appwrite) {
   return {
     name: "seo-files",
     apply: "build",
@@ -57,7 +65,7 @@ function seoFiles(apiBase) {
         const pages = [
           { path: "/", priority: "1.0", changefreq: "weekly" },
           { path: "/shop", priority: "0.9", changefreq: "daily" },
-          ...(await catalogPages(apiBase, (m) => this.warn(m))),
+          ...(await catalogPages(appwrite, (m) => this.warn(m))),
           { path: "/blog", priority: "0.7", changefreq: "weekly" },
           ...posts.map((p) => ({ path: `/blog/${p.slug}`, priority: "0.7", changefreq: "monthly", lastmod: p.updated || p.date })),
           { path: "/about", priority: "0.5", changefreq: "monthly" },
@@ -86,20 +94,12 @@ function seoFiles(apiBase) {
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), "");
-  const api = (env.API_ORIGIN || API_ORIGIN).replace(/\/$/, "");
+  const appwrite = {
+    endpoint: (env.VITE_APPWRITE_ENDPOINT || "").replace(/\/$/, ""),
+    project: env.VITE_APPWRITE_PROJECT_ID || "",
+    database: env.VITE_APPWRITE_DATABASE_ID || "shop",
+  };
   return {
-    plugins: [react(), seoFiles(api)],
-    server: {
-      proxy: {
-        "/api": { target: api, changeOrigin: true, secure: true },
-        "/media": { target: api, changeOrigin: true, secure: true },
-      },
-    },
-    preview: {
-      proxy: {
-        "/api": { target: api, changeOrigin: true, secure: true },
-        "/media": { target: api, changeOrigin: true, secure: true },
-      },
-    },
+    plugins: [react(), seoFiles(appwrite)],
   };
 });

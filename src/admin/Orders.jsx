@@ -166,7 +166,7 @@ export default function Orders() {
 
   return (
     <>
-      <PageHead title="Orders" sub={`${orders.length} orders${ordersEnabled ? " · live from Supabase" : ""}`}>
+      <PageHead title="Orders" sub={`${orders.length} orders${ordersEnabled ? " · live from Appwrite" : ""}`}>
         {ordersEnabled && (
           <button type="button" className="adm-btn adm-btn--ghost" onClick={reload}>
             <AdminIcon name="refresh" />
@@ -178,7 +178,7 @@ export default function Orders() {
         <div className="adm-note">
           <AdminIcon name="lock" />
           <span>
-            Supabase isn't configured, so this lists orders placed through checkout in <strong>this browser</strong> only.
+            Online orders are off (Appwrite not configured, or VITE_ORDERS_ONLINE=false), so this lists orders placed through checkout in <strong>this browser</strong> only.
           </span>
         </div>
       )}

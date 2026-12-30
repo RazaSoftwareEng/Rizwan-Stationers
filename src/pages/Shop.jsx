@@ -46,7 +46,9 @@ export default function Shop() {
 
   const { products, categories, status } = useCatalog();
   const current = categories.find((c) => c.id === cat);
-  const currentSub = current?.subs.find((s) => s.id === sub);
+  // `sub` can be a sub-category or one level deeper (e.g. Office Equipment → Staplers)
+  const currentSub = current?.subs.flatMap((s) => [s, ...(s.children || [])]).find((s) => s.id === sub);
+  const activeSub = current?.subs.find((s) => s.id === sub || (s.children || []).some((k) => k.id === sub));
 
   const seoName = currentSub?.name || current?.name;
   const seoPath = current ? `/shop?cat=${current.id}${currentSub ? `&sub=${currentSub.id}` : ""}` : "/shop";
@@ -73,7 +75,7 @@ export default function Shop() {
     .filter(
       (p) =>
         (cat === "all" || p.category === cat) &&
-        (sub === "all" || p.sub === sub) &&
+        (sub === "all" || p.sub === sub || p.leaf === sub) &&
         (p.name.toLowerCase().includes(q) || p.categoryName.toLowerCase().includes(q)),
     )
     .sort(sorts[sort].fn);
@@ -153,9 +155,24 @@ export default function Shop() {
                 <button
                   key={s.id}
                   type="button"
+                  className={"subchip" + ((s.id === "all" ? sub === "all" : activeSub?.id === s.id) ? " is-active" : "")}
+                  aria-pressed={s.id === "all" ? sub === "all" : activeSub?.id === s.id}
+                  onClick={() => setParams(s.id === "all" ? { cat } : { cat, sub: s.id })}
+                >
+                  {s.name}
+                </button>
+              ))}
+            </div>
+          )}
+          {activeSub?.children?.length > 0 && (
+            <div className="subchips subchips--deep" role="group" aria-label={`Filter ${activeSub.name}`}>
+              {[{ id: activeSub.id, name: `All ${activeSub.name}` }, ...activeSub.children].map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
                   className={"subchip" + (sub === s.id ? " is-active" : "")}
                   aria-pressed={sub === s.id}
-                  onClick={() => setParams(s.id === "all" ? { cat } : { cat, sub: s.id })}
+                  onClick={() => setParams({ cat, sub: s.id })}
                 >
                   {s.name}
                 </button>

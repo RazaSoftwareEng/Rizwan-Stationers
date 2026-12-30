@@ -1,167 +1,193 @@
-import { API_BASE } from "../catalog.jsx";
+import { AppwriteException } from "appwrite";
+import { account, teams, tables, storage, configured, DATABASE_ID, PRODUCTS, CATEGORIES, BUCKET_ID, ADMIN_TEAM_ID, ID } from "../appwrite.js";
 
-// Admin sign-in against the Django API (JWT).
-//   POST /api/auth/login/    { username, password } -> { access, refresh }
-//   POST /api/auth/refresh/  { refresh }            -> { access, refresh? }
-// Tokens live in localStorage when "Remember me" is ticked, otherwise in sessionStorage
-// (cleared when the browser closes). Passwords are never stored.
+// Admin sign-in with an Appwrite account (email + password). Only members of the
+// Appwrite team "admins" may sign in — the same team the database permissions trust.
+// Appwrite keeps the session itself; this file only remembers who is signed in, so the
+// dashboard can render without waiting for the network. Passwords are never stored.
 
-const TOKENS_KEY = "rs-admin-tokens";
+const USER_KEY = "rs-admin-user"; // { email, remember }
+const TAB_KEY = "rs-admin-tab"; // set for this browser session (for "don't remember me")
 const REMEMBER_USER_KEY = "rs-admin-email";
 
 export class AuthError extends Error {}
 
-// DRF error body -> readable text + per-field messages
 export class ApiError extends Error {
-  constructor(status, body) {
-    const fields = body && typeof body === "object" && !body.detail ? body : {};
-    const first = Object.entries(fields)[0];
-    super(body?.detail || (first ? `${first[0]}: ${[].concat(first[1]).join(" ")}` : `Request failed (${status})`));
+  constructor(message, status = 0, fields = {}) {
+    super(message);
     this.status = status;
-    this.fields = Object.fromEntries(Object.entries(fields).map(([k, v]) => [k, [].concat(v).join(" ")]));
+    this.fields = fields;
   }
 }
 
-function readTokens() {
-  for (const store of [sessionStorage, localStorage]) {
-    try {
-      const t = JSON.parse(store.getItem(TOKENS_KEY));
-      if (t?.refresh) return { ...t, store };
-    } catch {
-      /* ignore */
+const safe = (fn, fallback = null) => {
+  try {
+    return fn();
+  } catch {
+    return fallback;
+  }
+};
+
+function clearLocal() {
+  safe(() => localStorage.removeItem(USER_KEY));
+  safe(() => sessionStorage.removeItem(TAB_KEY));
+}
+
+// Appwrite error → AuthError (signed out) or ApiError (anything else)
+function wrap(err) {
+  if (err instanceof AuthError || err instanceof ApiError) return err;
+  if (err instanceof AppwriteException) {
+    if (err.code === 401) {
+      clearLocal();
+      return new AuthError("Your session has expired — please sign in again.");
     }
+    return new ApiError(err.message, err.code);
   }
-  return null;
+  return new ApiError(err?.message || "Can't reach Appwrite. Check your connection.");
 }
-
-function writeTokens(tokens, remember) {
-  clearTokens();
+async function call(fn) {
   try {
-    (remember ? localStorage : sessionStorage).setItem(TOKENS_KEY, JSON.stringify(tokens));
-  } catch {
-    /* storage blocked */
+    return await fn();
+  } catch (err) {
+    throw wrap(err);
   }
 }
 
-function clearTokens() {
-  for (const store of [sessionStorage, localStorage]) {
-    try {
-      store.removeItem(TOKENS_KEY);
-    } catch {
-      /* ignore */
-    }
-  }
+async function isAdmin() {
+  const list = await teams.list({ queries: [] });
+  return list.teams.some((t) => t.$id === ADMIN_TEAM_ID);
 }
 
-async function parse(res) {
-  const text = await res.text();
+export async function login(email, password, remember = false) {
+  if (!configured) throw new ApiError("Appwrite isn't configured — set VITE_APPWRITE_ENDPOINT and VITE_APPWRITE_PROJECT_ID.");
+  email = email.trim();
   try {
-    return text ? JSON.parse(text) : null;
-  } catch {
-    return { detail: text.slice(0, 200) };
+    await account.createEmailPasswordSession({ email, password });
+  } catch (err) {
+    // an older session is still open in this browser: replace it
+    if (err?.type === "user_session_already_exists") {
+      await account.deleteSession({ sessionId: "current" }).catch(() => {});
+      await call(() => account.createEmailPasswordSession({ email, password }));
+    } else if (err?.code === 401) throw new ApiError("That email and password don't match an admin account.", 401);
+    else throw wrap(err);
   }
-}
-
-export async function login(username, password, remember = false) {
-  const res = await fetch(`${API_BASE}/api/auth/login/`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ username: username.trim(), password }),
-  });
-  const body = await parse(res);
-  if (!res.ok || !body?.access) throw new ApiError(res.status, body);
-  writeTokens({ access: body.access, refresh: body.refresh, user: username.trim() }, remember);
-  try {
-    if (remember) localStorage.setItem(REMEMBER_USER_KEY, username.trim());
-    else localStorage.removeItem(REMEMBER_USER_KEY);
-  } catch {
-    /* ignore */
+  if (!(await call(isAdmin))) {
+    await account.deleteSession({ sessionId: "current" }).catch(() => {});
+    throw new ApiError(`${email} isn't an admin. In Appwrite Console → Auth → Teams → "admins", add this user as a member.`, 403);
   }
+  safe(() => localStorage.setItem(USER_KEY, JSON.stringify({ email, remember })));
+  safe(() => sessionStorage.setItem(TAB_KEY, "1"));
+  safe(() => (remember ? localStorage.setItem(REMEMBER_USER_KEY, email) : localStorage.removeItem(REMEMBER_USER_KEY)));
   return true;
 }
 
+// who is signed in, as last seen by this browser (checked against Appwrite by verifySession)
 export function getSession() {
-  const t = readTokens();
-  return t ? { email: t.user } : null;
+  const u = safe(() => JSON.parse(localStorage.getItem(USER_KEY)));
+  if (!u?.email) return null;
+  // "Remember me" was off and the browser has been closed since → signed out
+  if (!u.remember && !safe(() => sessionStorage.getItem(TAB_KEY))) {
+    logout();
+    return null;
+  }
+  return { email: u.email };
+}
+
+// false when Appwrite no longer has a session for this browser (expired, signed out elsewhere…)
+export async function verifySession() {
+  try {
+    await account.get();
+    return true;
+  } catch (err) {
+    if (err?.code === 401) {
+      clearLocal();
+      return false;
+    }
+    return true; // offline etc. — don't sign the admin out for that
+  }
 }
 
 export function rememberedEmail() {
-  try {
-    return localStorage.getItem(REMEMBER_USER_KEY) || "";
-  } catch {
-    return "";
-  }
+  return safe(() => localStorage.getItem(REMEMBER_USER_KEY), "") || "";
 }
 
-export function logout() {
-  clearTokens();
-}
-
-async function refreshAccess() {
-  const t = readTokens();
-  if (!t) throw new AuthError("Signed out");
-  const res = await fetch(`${API_BASE}/api/auth/refresh/`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ refresh: t.refresh }),
-  });
-  const body = await parse(res);
-  if (!res.ok || !body?.access) {
-    clearTokens();
-    throw new AuthError("Your session has expired — please sign in again.");
-  }
-  const next = { ...t, access: body.access, refresh: body.refresh || t.refresh };
-  delete next.store;
-  writeTokens(next, t.store === localStorage);
-  return next.access;
-}
-
-// fetch with the admin's token; refreshes it once on 401
-export async function authFetch(path, options = {}) {
-  const t = readTokens();
-  if (!t) throw new AuthError("Signed out");
-  const go = (access) =>
-    fetch(`${API_BASE}${path}`, {
-      ...options,
-      headers: { Accept: "application/json", ...options.headers, Authorization: `Bearer ${access}` },
-    });
-  let res = await go(t.access);
-  if (res.status === 401) res = await go(await refreshAccess());
-  if (res.status === 401) {
-    clearTokens();
-    throw new AuthError("Your session has expired — please sign in again.");
-  }
-  const body = res.status === 204 ? null : await parse(res);
-  if (!res.ok) throw new ApiError(res.status, body);
-  return body;
+export async function logout() {
+  clearLocal();
+  if (configured) await account.deleteSession({ sessionId: "current" }).catch(() => {});
 }
 
 /* ---------- products ---------- */
-// data: { name, description, price, category, in_stock, image?: File }
-function toForm(data) {
-  const f = new FormData();
-  for (const [k, v] of Object.entries(data)) {
-    if (v === undefined || v === null) continue;
-    f.append(k, typeof v === "boolean" ? String(v) : v);
-  }
-  return f;
+// data: { name, description, price, category, in_stock }
+function toRow(data) {
+  const row = {};
+  if (data.name !== undefined) row.name = String(data.name).trim();
+  if (data.description !== undefined) row.description = String(data.description || "");
+  if (data.price !== undefined) row.price = Math.round(Number(data.price) * 100) / 100;
+  if (data.category !== undefined) row.category = String(data.category).trim();
+  if (data.in_stock !== undefined) row.in_stock = !!data.in_stock;
+  return row;
 }
 
-// a product's gallery (max 5); the featured one is shown first in the shop
+// a product's gallery (max 5); the first file ID is the featured photo
 export const MAX_IMAGES = 5;
 export const imagesApi = {
-  upload: (productId, file, featured = false) => authFetch("/api/product-images/", { method: "POST", body: toForm({ product: productId, image: file, is_featured: featured }) }),
-  feature: (imageId) =>
-    authFetch(`/api/product-images/${imageId}/`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ is_featured: true }),
+  // → the new file's ID
+  upload: (file) => call(async () => (await storage.createFile({ bucketId: BUCKET_ID, fileId: ID.unique(), file })).$id),
+  remove: (fileId) =>
+    call(() => storage.deleteFile({ bucketId: BUCKET_ID, fileId })).catch((err) => {
+      if (err.status !== 404) throw err; // already gone is fine
     }),
-  remove: (imageId) => authFetch(`/api/product-images/${imageId}/`, { method: "DELETE" }),
+  // the product's photos, in order (featured first)
+  set: (productId, fileIds) => call(() => tables.updateRow({ databaseId: DATABASE_ID, tableId: PRODUCTS, rowId: productId, data: { images: fileIds } })),
 };
 
 export const productsApi = {
-  create: (data) => authFetch("/api/products/", { method: "POST", body: toForm(data) }),
-  update: (id, data) => authFetch(`/api/products/${id}/`, { method: "PATCH", body: toForm(data) }),
-  remove: (id) => authFetch(`/api/products/${id}/`, { method: "DELETE" }),
+  create: (data) =>
+    call(async () => {
+      const row = await tables.createRow({ databaseId: DATABASE_ID, tableId: PRODUCTS, rowId: ID.unique(), data: { images: [], ...toRow(data) } });
+      return { ...row, id: row.$id };
+    }),
+  update: (id, data) => call(() => tables.updateRow({ databaseId: DATABASE_ID, tableId: PRODUCTS, rowId: String(id), data: toRow(data) })),
+  // deletes the product, then its photos (a photo that fails to delete never blocks this)
+  remove: (id, fileIds = []) =>
+    call(async () => {
+      await tables.deleteRow({ databaseId: DATABASE_ID, tableId: PRODUCTS, rowId: String(id) });
+      await Promise.all(fileIds.filter((f) => !/^https?:/.test(f)).map((fileId) => storage.deleteFile({ bucketId: BUCKET_ID, fileId }).catch(() => {})));
+    }),
+};
+
+/* ---------- categories ---------- */
+// row ID = the name's slug (max 36 characters, an Appwrite limit) — the same rule as appwrite/seed-categories.mjs
+export const categoryId = (name) =>
+  String(name || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 36).replace(/-+$/, "");
+
+// data: { name, parent, description, sort, image? (file ID or "") }
+function toCategoryRow(data) {
+  const row = {};
+  if (data.name !== undefined) row.name = String(data.name).trim().slice(0, 100);
+  if (data.parent !== undefined) row.parent = data.parent || "";
+  if (data.description !== undefined) row.description = String(data.description || "");
+  if (data.sort !== undefined) row.sort = Math.max(0, Math.round(Number(data.sort) || 0));
+  if (data.image !== undefined) row.image = data.image || null;
+  return row;
+}
+
+export const categoriesApi = {
+  create: (data) =>
+    call(async () => {
+      const rowId = categoryId(data.name);
+      if (!rowId) throw new ApiError("Enter a category name.", 400, { name: "Enter a category name." });
+      try {
+        return await tables.createRow({ databaseId: DATABASE_ID, tableId: CATEGORIES, rowId, data: toCategoryRow(data) });
+      } catch (err) {
+        if (err?.code === 409) throw new ApiError("A category with this name already exists.", 409, { name: "A category with this name already exists." });
+        throw err;
+      }
+    }),
+  update: (id, data) => call(() => tables.updateRow({ databaseId: DATABASE_ID, tableId: CATEGORIES, rowId: id, data: toCategoryRow(data) })),
+  remove: (id, imageId) =>
+    call(async () => {
+      await tables.deleteRow({ databaseId: DATABASE_ID, tableId: CATEGORIES, rowId: id });
+      if (imageId && !/^https?:/.test(imageId)) await storage.deleteFile({ bucketId: BUCKET_ID, fileId: imageId }).catch(() => {});
+    }),
 };

@@ -92,7 +92,7 @@ export default function Checkout() {
     setSubmitting(true);
     let order;
     if (ordersEnabled) {
-      // saved in Supabase so the shop sees it and the customer can track it
+      // saved in Appwrite so the shop sees it and the customer can track it
       try {
         const saved = await placeOrder(form, lines);
         order = {

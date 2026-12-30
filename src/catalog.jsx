@@ -1,11 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 
-// Products come from the shop's API (https://api.qomunix.com), always called as same-origin
-// /api/… — Vite's dev server and Netlify (public/_redirects) forward it, so no CORS is needed.
-// VITE_API_URL can point the site straight at an API that does allow this origin.
-export const API_BASE = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
-const PRODUCTS_URL = `${API_BASE}/api/public/products/`;
+import { configured, fileUrl, listAll, PRODUCTS, CATEGORIES, Query } from "./appwrite.js";
 
+// Products live in Appwrite (table "products", photos in the "product-images" bucket).
 export const slugify = (s) =>
   String(s || "")
     .toLowerCase()
@@ -13,58 +10,87 @@ export const slugify = (s) =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
 
-// media paths from the API may be relative ("/media/…")
-function mediaUrl(src) {
-  if (!src) return null;
-  if (/^https?:\/\//.test(src)) {
-    // through the same-origin /media proxy, so the browser can also read the pixels (cut-outs)
-    if (!API_BASE) {
-      const u = new URL(src);
-      if (u.pathname.startsWith("/media/")) return u.pathname + u.search;
-    }
-    return src;
-  }
-  return `${API_BASE}${src.startsWith("/") ? "" : "/"}${src}`;
-}
-
-// API item → the shape the storefront uses
-export function toProduct(item) {
-  // `images` comes featured-first from the API; `image` is the featured one (older API shape)
-  const imageRecords = (item.images || [])
-    .map((im) => ({ id: im.id, url: mediaUrl(im.image), featured: !!im.is_featured }))
+// Appwrite row → the shape the storefront uses
+export function toProduct(row) {
+  // `images` holds the photos' file IDs, the featured one first
+  const imageRecords = (row.images || [])
+    .map((id, i) => ({ id, url: fileUrl(id), featured: i === 0 }))
     .filter((im) => im.url);
-  const fallback = mediaUrl(item.image);
-  const images = imageRecords.length ? imageRecords.map((im) => im.url) : fallback ? [fallback] : [];
-  const categoryName = (item.category || "").trim() || "Other";
+  const images = imageRecords.map((im) => im.url);
+  const categoryName = (row.category || "").trim() || "Other";
   return {
-    id: `${slugify(item.name) || "product"}-${item.id}`,
-    apiId: item.id,
-    name: item.name,
-    description: item.description || "",
-    price: Number(item.price) || 0,
+    // migrated products keep their old numeric ID, so existing /product/… links still work
+    id: `${slugify(row.name) || "product"}-${row.$id}`,
+    apiId: row.$id,
+    name: row.name,
+    description: row.description || "",
+    price: Number(row.price) || 0,
     images,
     imageRecords,
     category: slugify(categoryName),
     categoryName,
-    // the API only says whether it's in stock; null = in stock, count unknown
-    stock: item.in_stock ? null : 0,
-    inStock: !!item.in_stock,
-    createdAt: item.created_at,
-    updatedAt: item.updated_at,
+    // only "in stock or not" is tracked; null = in stock, count unknown
+    stock: row.in_stock ? null : 0,
+    inStock: !!row.in_stock,
+    createdAt: row.$createdAt,
+    updatedAt: row.$updatedAt,
   };
 }
 
-// categories are whatever the products use, biggest first
-function buildCategories(products) {
-  const map = new Map();
+const countLabel = (n) => `${n} ${n === 1 ? "product" : "products"}`;
+const bySort = (a, b) => a.sort - b.sort || a.name.localeCompare(b.name);
+
+// Categories come from the "categories" table: up to 3 levels (e.g. Office Supplies → Office Equipment →
+// Staplers). A product names its own (deepest) category; it then also belongs to the levels above it.
+// A product whose category isn't in the table gets a top-level category of its own, as before.
+function buildCatalog(rawProducts, rows) {
+  const nodes = new Map(
+    rows.map((r) => [
+      r.$id,
+      { id: r.$id, name: r.name, parent: r.parent || null, description: r.description || "", image: fileUrl(r.image), imageId: r.image || null, sort: r.sort ?? 999 },
+    ]),
+  );
+  const bySlug = new Map([...nodes.values()].map((n) => [slugify(n.name), n]));
+  const pathOf = (n) => {
+    const out = [];
+    for (let cur = n, guard = 0; cur && guard < 5; guard++, cur = cur.parent ? nodes.get(cur.parent) : null) out.unshift(cur);
+    return out;
+  };
+
+  const products = rawProducts.map((p) => {
+    const node = nodes.get(p.category) || bySlug.get(slugify(p.categoryName));
+    if (!node) return { ...p, sub: null, leaf: null, leafName: p.categoryName, path: [p.categoryName] };
+    const path = pathOf(node);
+    return { ...p, category: path[0].id, sub: path[1]?.id || null, leaf: path[2]?.id || null, leafName: node.name, categoryName: node.name, path: path.map((x) => x.name) };
+  });
+
+  const count = (id) => products.filter((p) => p.category === id || p.sub === id || p.leaf === id).length;
+  const kids = (id) => [...nodes.values()].filter((n) => n.parent === id).sort(bySort);
+  const tops = [...nodes.values()].filter((n) => !n.parent || !nodes.has(n.parent));
+  const categories = tops.map((t) => ({
+    ...t,
+    count: count(t.id),
+    subs: kids(t.id).map((s) => ({ ...s, count: count(s.id), children: kids(s.id).map((c) => ({ ...c, count: count(c.id) })) })),
+  }));
+  // categories products use that aren't in the table yet
   for (const p of products) {
-    const c = map.get(p.category) || { id: p.category, name: p.categoryName, count: 0, subs: [] };
-    c.count += 1;
-    map.set(p.category, c);
+    if (nodes.has(p.category) || categories.some((c) => c.id === p.category)) continue;
+    categories.push({ id: p.category, name: p.categoryName, parent: null, description: "", image: null, sort: 999, count: count(p.category), subs: [] });
   }
-  return [...map.values()]
-    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
-    .map((c) => ({ ...c, blurb: `${c.count} ${c.count === 1 ? "product" : "products"}` }));
+  // categories that have products come first (they fill the top menu), then the menu order
+  categories.sort((a, b) => Number(b.count > 0) - Number(a.count > 0) || a.sort - b.sort || b.count - a.count || a.name.localeCompare(b.name));
+  for (const c of categories) c.blurb = c.description || countLabel(c.count);
+
+  // every category at any level, for the admin's pickers: [{ id, name, label: "Office Supplies › Calculators", depth }]
+  const options = [];
+  for (const c of categories) {
+    options.push({ id: c.id, name: c.name, label: c.name, depth: 0 });
+    for (const s of c.subs) {
+      options.push({ id: s.id, name: s.name, label: `${c.name} › ${s.name}`, depth: 1 });
+      for (const k of s.children) options.push({ id: k.id, name: k.name, label: `${c.name} › ${s.name} › ${k.name}`, depth: 2 });
+    }
+  }
+  return { products, categories, categoryOptions: options, categoryRows: [...nodes.values()] };
 }
 
 export const LOW_STOCK = 5;
@@ -79,16 +105,18 @@ export function stockStatus(product) {
 const CatalogContext = createContext(null);
 
 export function CatalogProvider({ children }) {
-  const [state, setState] = useState({ status: "loading", products: [], error: null, loadedAt: null });
+  const [state, setState] = useState({ status: "loading", products: [], categoryRows: [], error: null, loadedAt: null });
 
   const load = useCallback(async (signal) => {
     setState((s) => ({ ...s, status: s.products.length ? "refreshing" : "loading", error: null }));
     try {
-      const res = await fetch(PRODUCTS_URL, { headers: { Accept: "application/json" }, signal });
-      if (!res.ok) throw new Error(`The product service answered ${res.status}`);
-      const data = await res.json();
-      const list = Array.isArray(data) ? data : data.results || [];
-      setState({ status: "ready", products: list.map(toProduct), error: null, loadedAt: new Date() });
+      if (!configured) throw new Error("Appwrite isn't configured — set VITE_APPWRITE_ENDPOINT and VITE_APPWRITE_PROJECT_ID");
+      const [rows, cats] = await Promise.all([
+        listAll(PRODUCTS, [Query.orderDesc("$createdAt")], { signal }),
+        // the shop still works (flat categories) if the categories table isn't there
+        listAll(CATEGORIES, [], { signal }).catch((err) => (err.name === "AbortError" ? Promise.reject(err) : [])),
+      ]);
+      setState({ status: "ready", products: rows.map(toProduct), categoryRows: cats, error: null, loadedAt: new Date() });
     } catch (err) {
       if (err.name === "AbortError") return;
       setState((s) => ({ ...s, status: "error", error: err.message || "Could not load products" }));
@@ -102,12 +130,13 @@ export function CatalogProvider({ children }) {
   }, [load]);
 
   const value = useMemo(() => {
-    const byId = new Map(state.products.map((p) => [p.id, p]));
-    const byName = new Map(state.products.map((p) => [slugify(p.name), p]));
+    const built = buildCatalog(state.products, state.categoryRows);
+    const byId = new Map(built.products.map((p) => [p.id, p]));
+    const byName = new Map(built.products.map((p) => [slugify(p.name), p]));
     return {
       ...state,
+      ...built,
       loading: state.status === "loading",
-      categories: buildCategories(state.products),
       findProduct: (id) => byId.get(id),
       // match on the product's name, ignoring case and punctuation
       findByName: (name) => byName.get(slugify(name)),

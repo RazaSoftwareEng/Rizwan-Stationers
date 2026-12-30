@@ -36,7 +36,7 @@ export default function ProductCard({ product }) {
         </span>
       </Link>
       <div className="card__body">
-        <p className="card__cat">{category?.name}</p>
+        <p className="card__cat">{product.leafName || category?.name}</p>
         <h3 className="card__name" title={product.name}>
           <Link to={url}>{product.name}</Link>
         </h3>

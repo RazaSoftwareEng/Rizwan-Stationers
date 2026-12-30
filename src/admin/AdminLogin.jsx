@@ -2,7 +2,6 @@ import { useState } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { useSeo } from "../seo.js";
 import { login, getSession, rememberedEmail } from "./auth.js";
-import { ordersEnabled, adminSignIn } from "../orders.js";
 import { AdminIcon } from "./ui.jsx";
 import "./admin.css";
 
@@ -23,24 +22,18 @@ export default function AdminLogin() {
   async function onSubmit(e) {
     e.preventDefault();
     if (!email.trim() || !password) {
-      setError("Enter your username and password.");
+      setError("Enter your email and password.");
       return;
     }
     setBusy(true);
     setError("");
     try {
       await login(email, password, remember);
-      // same account for orders, when it exists in Supabase too (otherwise the Orders tab asks once)
-      if (ordersEnabled && email.includes("@")) await adminSignIn(email, password).catch(() => {});
       navigate(next, { replace: true });
     } catch (err) {
       setBusy(false);
       setError(
-        err instanceof TypeError
-          ? "Can't reach the server. Check that the API is running."
-          : err.status === 401
-          ? "That username and password don't match an admin account."
-          : err.message,
+        err instanceof TypeError ? "Can't reach Appwrite. Check your connection." : err.message,
       );
     }
   }
@@ -60,15 +53,15 @@ export default function AdminLogin() {
         )}
 
         <label className="adm-field">
-          <span>Username or email</span>
+          <span>Email</span>
           <input
             className="adm-input"
-            type="text"
-            name="username"
+            type="email"
+            name="email"
             autoComplete="username"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="Username or email"
+            placeholder="admin@example.com"
             autoFocus={!email}
           />
         </label>

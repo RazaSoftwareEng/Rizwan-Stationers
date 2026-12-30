@@ -1,18 +1,11 @@
-import { createClient } from "@supabase/supabase-js";
+import { configured, functions, tables, listAll, DATABASE_ID, ORDERS, ORDER_FUNCTION_ID, Query } from "./appwrite.js";
 
-// Orders live in Supabase (see supabase/migrations and supabase/functions/place-order).
-// Set in .env.local (dev) and in Netlify's environment variables (live):
-//   VITE_SUPABASE_URL=https://<project>.supabase.co
-//   VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_…   (or VITE_SUPABASE_ANON_KEY)
-// The anon key is public by design — the database only allows what the RLS policies permit.
-const URL = import.meta.env.VITE_SUPABASE_URL;
-// the newer "publishable" key or the legacy "anon" key — both are public
-const KEY = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY || import.meta.env.VITE_SUPABASE_ANON_KEY;
-
-// Online orders are switched off for now: checkout keeps orders in the browser and downloads an invoice.
-// To turn Supabase orders (and order tracking) back on, set VITE_ORDERS_ONLINE=true in .env / Netlify.
-export const ordersEnabled = !!(URL && KEY) && import.meta.env.VITE_ORDERS_ONLINE === "true";
-export const supabase = ordersEnabled ? createClient(URL, KEY, { auth: { storageKey: "rs-orders-auth" } }) : null;
+// Orders live in Appwrite (table "orders"). Visitors can't read or write that table:
+//   • checkout and /track call the "place-order" function (appwrite/functions/place-order),
+//     which re-prices the cart from the products table and saves the order;
+//   • the admin dashboard reads and changes orders directly (members of the "admins" team).
+// Set VITE_ORDERS_ONLINE=false to keep orders in the browser only (checkout still downloads an invoice).
+export const ordersEnabled = configured && import.meta.env.VITE_ORDERS_ONLINE !== "false";
 
 export const ADMIN_STATUSES = ["Received", "Confirmed", "Dispatched", "Delivered", "Cancelled"];
 
@@ -24,12 +17,21 @@ export class OrderError extends Error {
   }
 }
 
-// Supabase row → the order shape the site's order components use
+const parseItems = (items) => {
+  if (Array.isArray(items)) return items;
+  try {
+    return JSON.parse(items || "[]");
+  } catch {
+    return [];
+  }
+};
+
+// Appwrite row (or the function's reply) → the order shape the site's order components use
 export function fromRow(r) {
   return {
-    number: r.number,
-    date: r.created_at,
-    updated: r.updated_at,
+    number: r.number || r.$id,
+    date: r.created_at || r.$createdAt,
+    updated: r.updated_at || r.$updatedAt,
     status: r.status,
     customer: {
       name: r.customer_name || "",
@@ -40,7 +42,7 @@ export function fromRow(r) {
       city: r.city || "",
       notes: r.notes || "",
     },
-    items: (r.items || []).map((i) => ({ id: `api-${i.product_id}`, productId: i.product_id, name: i.name, price: Number(i.price), qty: i.qty, image: i.image })),
+    items: parseItems(r.items).map((i) => ({ id: `api-${i.product_id}`, productId: i.product_id, name: i.name, price: Number(i.price), qty: i.qty, image: i.image })),
     subtotal: Number(r.subtotal ?? r.total),
     total: Number(r.total),
     delivery: r.delivery,
@@ -48,85 +50,86 @@ export function fromRow(r) {
   };
 }
 
+// runs the place-order function and returns { status, body }
+async function runFunction(payload) {
+  let exec;
+  try {
+    exec = await functions.createExecution({
+      functionId: ORDER_FUNCTION_ID,
+      body: JSON.stringify(payload),
+      async: false,
+      method: "POST",
+      headers: { "content-type": "application/json" },
+    });
+  } catch (err) {
+    console.error("place-order", err);
+    throw new OrderError("unavailable", { code: "unavailable" });
+  }
+  let body = null;
+  try {
+    body = JSON.parse(exec.responseBody || "null");
+  } catch {
+    /* not JSON */
+  }
+  if (exec.status === "failed" || !exec.responseStatusCode || exec.responseStatusCode >= 500 || !body) {
+    console.error("place-order", exec.responseStatusCode, exec.errors || exec.responseBody);
+    throw new OrderError("unavailable", { code: "unavailable" });
+  }
+  return { status: exec.responseStatusCode, body };
+}
+
 /* ---------- checkout ---------- */
-// cart lines: [{ product, qty }]; customer: the checkout form
-// Saves the order in Supabase through the create_order() database function
-// (supabase/migrations/20261022000000_create_order.sql), which checks the details,
-// recalculates the total and returns the order number.
-// Throws OrderError with code "unavailable" when the service or function isn't reachable,
+// cart lines: [{ product, qty }]; customer: the checkout form.
+// Only product IDs and quantities are sent — names and prices are read from the database.
+// Throws OrderError with code "unavailable" when the service isn't reachable,
 // so checkout can fall back to keeping the order in this browser.
 export async function placeOrder(customer, lines) {
-  let res;
-  try {
-    res = await supabase.rpc("create_order", {
-      p_customer: customer,
-      p_items: lines.map((l) => ({
-        product_id: l.product.apiId,
-        name: l.product.name,
-        price: l.product.price,
-        qty: l.qty,
-        image: l.product.images?.[0] || null,
-      })),
-    });
-  } catch {
-    throw new OrderError("unavailable", { code: "unavailable" });
-  }
-  const { data, error } = res;
-  if (error) {
-    // 22023 = a message written for the customer in create_order (bad phone, empty cart…)
-    if (error.code === "22023") throw new OrderError(error.message);
-    console.error("create_order", error);
-    throw new OrderError("unavailable", { code: "unavailable" });
-  }
-  const row = Array.isArray(data) ? data[0] : data;
-  if (!row?.number) throw new OrderError("unavailable", { code: "unavailable" });
-  return { ...row, emailed: false };
+  const { status, body } = await runFunction({
+    action: "place",
+    customer,
+    items: lines.map((l) => ({ id: l.product.apiId, qty: l.qty })),
+  });
+  if (status >= 400) throw new OrderError(body.error || "Please check your order and try again.", { fields: body.fields, code: body.code });
+  if (!body.number) throw new OrderError("unavailable", { code: "unavailable" });
+  return body;
 }
 
 /* ---------- customer tracking ---------- */
 export async function trackOrder(number, phone) {
-  const { data, error } = await supabase.rpc("track_order", { p_number: number.trim(), p_phone: phone });
-  if (error) throw new OrderError("We couldn't check that order right now. Please try again.");
-  const row = Array.isArray(data) ? data[0] : data;
-  return row ? fromRow({ ...row, phone }) : null;
+  let res;
+  try {
+    res = await runFunction({ action: "track", number: number.trim(), phone });
+  } catch {
+    throw new OrderError("We couldn't check that order right now. Please try again.");
+  }
+  if (res.status === 404) return null;
+  if (res.status >= 400) throw new OrderError(res.body.error || "We couldn't check that order right now. Please try again.");
+  return fromRow({ ...res.body, phone });
 }
 
-/* ---------- admin ---------- */
-export async function adminSession() {
-  if (!supabase) return null;
-  const { data } = await supabase.auth.getSession();
-  return data.session;
-}
-export async function adminSignIn(email, password) {
-  const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
-  if (error) throw new OrderError(error.message === "Invalid login credentials" ? "That email and password don't match an orders admin." : error.message);
-}
-export async function adminSignOut() {
-  if (supabase) await supabase.auth.signOut();
-}
-// true when the signed-in Supabase user is listed in public.admins (RLS lets a user see only their own row)
-export async function isOrdersAdmin() {
-  const { data: u } = await supabase.auth.getUser();
-  if (!u?.user) return { admin: false, email: "" };
-  const { data, error } = await supabase.from("admins").select("user_id").eq("user_id", u.user.id).limit(1);
-  if (error) throw new OrderError(error.message);
-  return { admin: (data || []).length > 0, email: u.user.email || "" };
-}
-
+/* ---------- admin (signed in through src/admin/auth.js) ---------- */
 export async function listOrders() {
-  const { data, error } = await supabase.from("orders").select("*").order("created_at", { ascending: false }).limit(1000);
-  if (error) throw new OrderError(error.message);
-  return data.map(fromRow);
+  try {
+    const rows = await listAll(ORDERS, [Query.orderDesc("$createdAt")], { max: 2000 });
+    return rows.map(fromRow);
+  } catch (err) {
+    throw new OrderError(err.message);
+  }
 }
+
+// the row ID is the order number
 export async function deleteOrder(number) {
-  const { data, error } = await supabase.from("orders").delete().eq("number", number).select("number");
-  if (error) throw new OrderError(error.message);
-  // RLS returns no rows (instead of an error) when this account isn't allowed to delete
-  if (!data?.length) throw new OrderError("This order couldn't be deleted. Run supabase/migrations/20261022010000_admin_delete_orders.sql in Supabase, then try again.");
+  try {
+    await tables.deleteRow({ databaseId: DATABASE_ID, tableId: ORDERS, rowId: number });
+  } catch (err) {
+    throw new OrderError(err.message);
+  }
 }
 
 export async function setOrderStatus(number, status) {
-  const { data, error } = await supabase.from("orders").update({ status }).eq("number", number).select().single();
-  if (error) throw new OrderError(error.message);
-  return fromRow(data);
+  try {
+    return fromRow(await tables.updateRow({ databaseId: DATABASE_ID, tableId: ORDERS, rowId: number, data: { status } }));
+  } catch (err) {
+    throw new OrderError(err.message);
+  }
 }

@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { NavLink, Navigate, Route, Routes, Link, useLocation, useNavigate } from "react-router-dom";
-import { getSession, logout } from "./auth.js";
-import { useCatalog, API_BASE } from "../catalog.jsx";
+import { getSession, logout, verifySession } from "./auth.js";
+import { useCatalog } from "../catalog.jsx";
 import { useSeo } from "../seo.js";
 import Dashboard from "./Dashboard.jsx";
 import Products from "./Products.jsx";
@@ -10,7 +10,6 @@ import Orders from "./Orders.jsx";
 import { AdminIcon } from "./ui.jsx";
 import "./admin.css";
 import { AdminOrdersProvider } from "./ordersStore.jsx";
-import { adminSignOut } from "../orders.js";
 
 const tabs = [
   { to: "/admin", label: "Dashboard", icon: "grid", end: true },
@@ -26,7 +25,7 @@ function SyncStatus() {
     status === "error" ? "API offline" : busy ? "Syncing…" : loadedAt ? `Synced ${loadedAt.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}` : "";
   return (
     <div className="adm-sync">
-      <span className={"adm-pill " + (status === "error" ? "adm-pill--bad" : "adm-pill--ok")} title={error || `${API_BASE || ""}/api/public/products/`}>
+      <span className={"adm-pill " + (status === "error" ? "adm-pill--bad" : "adm-pill--ok")} title={error || "Products from Appwrite"}>
         <span className="adm-pill__dot" />
         {status === "error" ? "Offline" : "Live"}
       </span>
@@ -55,9 +54,12 @@ function DashboardShell() {
   const [menuOpen, setMenuOpen] = useState(false);
   const navigate = useNavigate();
   const session = getSession();
-  function signOut() {
-    logout();
-    adminSignOut();
+  // the session lives in Appwrite: if it has expired there, go back to sign in
+  useEffect(() => {
+    verifySession().then((ok) => !ok && navigate("/admin-login?next=/admin", { replace: true }));
+  }, [navigate]);
+  async function signOut() {
+    await logout();
     navigate("/admin-login", { replace: true });
   }
 

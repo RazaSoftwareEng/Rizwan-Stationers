@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
-import { useCart, formatRs, FREE_DELIVERY_FROM } from "../cart.jsx";
+import { useCart } from "../cart.jsx";
 import { useCatalog } from "../catalog.jsx";
 import { shop } from "../data/shop.js";
 import Icon from "./Icon.jsx";
@@ -15,8 +15,8 @@ const pages = [
   { to: "/contact", label: "Contact" },
 ];
 
-// how many categories fit in the desktop bar before the rest are only under "Shop All"
-const NAV_CATEGORIES = 4;
+// how many categories fit in the desktop bar; every category is also under "All Categories"
+const NAV_CATEGORIES = 3;
 
 export function Logo() {
   return (
@@ -67,7 +67,7 @@ function CategoryNav() {
   const activeCat = useActiveCat();
   const [closed, setClosed] = useState(null);
   const { categories, products } = useCatalog();
-  const countIn = (cat, sub) => products.filter((p) => p.category === cat && (!sub || p.sub === sub)).length;
+  const countIn = (cat, sub) => products.filter((p) => p.category === cat && (!sub || p.sub === sub || p.leaf === sub)).length;
 
   return (
     <nav className="catnav" aria-label="Main">
@@ -76,6 +76,44 @@ function CategoryNav() {
           <li>
             <NavLink to="/" end className="catnav__link">Home</NavLink>
           </li>
+          {categories.length > NAV_CATEGORIES && (
+            <li className={"has-drop" + (closed === "__all" ? " is-closed" : "")} onMouseLeave={() => setClosed(null)}>
+              <Link to="/shop" className="catnav__link" aria-haspopup="true" onClick={() => setClosed("__all")}>
+                All Categories
+                <svg className="chev" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M6 9l6 6 6-6" />
+                </svg>
+              </Link>
+              <div className="drop drop--all">
+                <div className="drop__inner drop__inner--all">
+                  <ul className="drop__cols">
+                    {categories.map((c) => (
+                      <li key={c.id}>
+                        <Link to={`/shop?cat=${c.id}`} className="drop__head" onClick={() => setClosed("__all")}>
+                          <span>{c.name}</span>
+                          <span className="drop__count">{c.count}</span>
+                        </Link>
+                        {c.subs.length > 0 && (
+                          <ul className="drop__kids">
+                            {c.subs.map((s) => (
+                              <li key={s.id}>
+                                <Link to={`/shop?cat=${c.id}&sub=${s.id}`} onClick={() => setClosed("__all")}>
+                                  <span>{s.name}</span>
+                                </Link>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  <Link to="/shop" className="drop__all" onClick={() => setClosed("__all")}>
+                    Shop all products <Icon name="arrow" />
+                  </Link>
+                </div>
+              </div>
+            </li>
+          )}
           {categories.slice(0, NAV_CATEGORIES).map((c) =>
             !c.subs.length ? (
               <li key={c.id}>
@@ -101,7 +139,7 @@ function CategoryNav() {
                 </svg>
               </Link>
               <div className="drop">
-                <div className="drop__inner">
+                <div className={"drop__inner" + (c.subs.length > 6 ? " drop__inner--wide" : "")}>
                   <div className="drop__intro">
                     <span className={`art__ring art--${c.id}`}>
                       <CategoryIcon category={c.id} />
@@ -116,6 +154,17 @@ function CategoryNav() {
                           <span>{s.name}</span>
                           <span className="drop__count">{countIn(c.id, s.id)}</span>
                         </Link>
+                        {s.children?.length > 0 && (
+                          <ul className="drop__kids">
+                            {s.children.map((k) => (
+                              <li key={k.id}>
+                                <Link to={`/shop?cat=${c.id}&sub=${k.id}`} onClick={() => setClosed(c.id)}>
+                                  <span>{k.name}</span>
+                                </Link>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
                       </li>
                     ))}
                   </ul>
@@ -206,9 +255,16 @@ function MobileMenu({ open, onClose }) {
                 <div className="acc__panel">
                   <div>
                     {c.subs.map((s) => (
-                      <Link key={s.id} to={`/shop?cat=${c.id}&sub=${s.id}`} className="acc__sub">
-                        {s.name}
-                      </Link>
+                      <Fragment key={s.id}>
+                        <Link to={`/shop?cat=${c.id}&sub=${s.id}`} className="acc__sub">
+                          {s.name}
+                        </Link>
+                        {s.children?.map((k) => (
+                          <Link key={k.id} to={`/shop?cat=${c.id}&sub=${k.id}`} className="acc__sub acc__sub--deep">
+                            {k.name}
+                          </Link>
+                        ))}
+                      </Fragment>
                     ))}
                     <Link to={`/shop?cat=${c.id}`} className="acc__sub acc__sub--all">
                       View all {c.name}
@@ -262,9 +318,10 @@ export default function Header() {
     <>
       <div className="announce">
         <div className="container announce__inner">
-          <span>Free delivery in Lahore on orders over {formatRs(FREE_DELIVERY_FROM)}</span>
-          <span className="announce__sep" aria-hidden="true">·</span>
-          <span className="announce__extra">Main Urdu Bazar, Lahore — since 1995</span>
+          <p className="announce__notice">
+            <strong>Advance Payment Required:</strong> Full COD is not available. Pay 100% in advance to enjoy <strong>5% OFF</strong>, or pay a
+            minimum 20% advance and settle the remaining balance via COD.
+          </p>
         </div>
       </div>
 

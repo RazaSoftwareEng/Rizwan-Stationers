@@ -4,15 +4,19 @@ import { useEffect, useState } from "react";
 // in the browser, so cards can lift the product out of the frame on hover.
 // Only the white connected to the photo's edges is removed (highlights inside the
 // product stay). Photos whose edges aren't mostly white are left alone (null).
-// Needs a same-origin image (product media is served through the /media proxy).
+// Product photos come from Appwrite Storage, which allows this through CORS for the
+// site's registered web platforms (see appwrite/README.md).
 
 const MAX_SIDE = 900;
 const cache = new Map(); // src -> Promise<string | null>
 
-const isWhite = (d, i, t) => d[i] > t && d[i + 1] > t && d[i + 2] > t && Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) < 22;
+// transparent pixels count as background too (photos whose background was removed on upload)
+const isWhite = (d, i, t) => d[i + 3] < 16 || (d[i] > t && d[i + 1] > t && d[i + 2] > t && Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]) < 22);
 
-function process(img) {
-  const scale = Math.min(1, MAX_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
+// White-background photo → canvas with that background made transparent, or null when the
+// photo's edges aren't mostly white. `trim` crops the empty margin around the product.
+export function cutoutCanvas(img, { maxSide = MAX_SIDE, trim = true } = {}) {
+  const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
   const w = Math.max(1, Math.round(img.naturalWidth * scale));
   const h = Math.max(1, Math.round(img.naturalHeight * scale));
   const canvas = document.createElement("canvas");
@@ -64,6 +68,7 @@ function process(img) {
     }
   }
   ctx.putImageData(data, 0, 0);
+  if (!trim) return canvas;
 
   // 4. trim the empty margin so the product fills the frame
   let top = h,
@@ -86,6 +91,12 @@ function process(img) {
   out.width = cw;
   out.height = ch;
   out.getContext("2d").drawImage(canvas, Math.max(0, left - pad), Math.max(0, top - pad), cw, ch, 0, 0, cw, ch);
+  return out;
+}
+
+function process(img) {
+  const out = cutoutCanvas(img);
+  if (!out) return null;
   return new Promise((resolve) => out.toBlob((b) => resolve(b ? URL.createObjectURL(b) : null), "image/png"));
 }
 
@@ -97,6 +108,8 @@ export function makeCutout(src) {
       new Promise((resolve) => {
         const img = new Image();
         img.decoding = "async";
+        // cross-origin photos need CORS, or the canvas can't read their pixels
+        if (/^https?:\/\//.test(src) && !src.startsWith(location.origin)) img.crossOrigin = "anonymous";
         img.onload = () => {
           try {
             resolve(process(img));

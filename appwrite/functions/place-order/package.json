@@ -1,0 +1,10 @@
+{
+  "name": "place-order",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "main": "src/main.js",
+  "dependencies": {
+    "node-appwrite": "33.0.0"
+  }
+}

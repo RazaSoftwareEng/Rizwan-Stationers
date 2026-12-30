@@ -12,7 +12,8 @@
  *        Execute as:      Me
  *        Who has access:  Anyone
  *      → Deploy → allow the permissions Google asks for → copy the "Web app URL".
- *   5. In Supabase → Edge Functions → Secrets add:
+ *   5. Put these in appwrite/.env and run "npm run appwrite:setup -- --no-deploy"
+ *      (or Appwrite Console → Functions → place-order → Settings → Environment variables):
  *        EMAIL_SCRIPT_URL    = the Web app URL
  *        EMAIL_SCRIPT_SECRET = the same SECRET as below
  *

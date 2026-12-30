@@ -66,7 +66,7 @@ function toRows(table) {
       const stockText = norm(get("in_stock"));
       const row = {
         line: n + 2,
-        id: get("id") ? Number(get("id")) : null,
+        id: get("id") ? String(get("id")).trim() : null,
         name: get("name"),
         description: get("description"),
         price: priceText === "" ? NaN : Number(priceText),
