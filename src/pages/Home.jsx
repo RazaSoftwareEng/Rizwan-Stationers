@@ -75,7 +75,7 @@ export default function Home() {
           </div>
           <CatalogState />
           {categories.length > 0 && (
-            <ul className="tiles">
+            <ul className="ctiles">
               {categories.slice(0, 12).map((c) => (
                 <li key={c.id}>
                   <CategoryTile category={c} products={products} />

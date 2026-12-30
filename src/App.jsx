@@ -5,6 +5,8 @@ import Footer from "./components/Footer.jsx";
 import CartDrawer from "./components/CartDrawer.jsx";
 import Toast from "./components/Toast.jsx";
 import WhatsAppButton from "./components/WhatsAppButton.jsx";
+import LaunchPopup from "./components/LaunchPopup.jsx";
+import PreLaunchGate from "./components/PreLaunchGate.jsx";
 import Home from "./pages/Home.jsx";
 import Shop from "./pages/Shop.jsx";
 import About from "./pages/About.jsx";
@@ -58,7 +60,7 @@ export default function App() {
           <Route path="/blog/:slug" element={<BlogPost />} />
           <Route path="/contact" element={<Contact />} />
           <Route path="/cart" element={<Cart />} />
-          <Route path="/checkout" element={<Checkout />} />
+          <Route path="/checkout" element={<PreLaunchGate><Checkout /></PreLaunchGate>} />
           <Route path="/order-confirmed" element={<OrderConfirmed />} />
           <Route path="/track" element={<TrackOrder />} />
           <Route path="/orders" element={<Orders />} />
@@ -70,6 +72,7 @@ export default function App() {
       <CartDrawer />
       <Toast />
       <WhatsAppButton />
+      <LaunchPopup />
     </>
   );
 }

@@ -1,3 +1,4 @@
+import { isPreLaunch, openLaunchPopup } from "./launch.js";
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useCatalog } from "./catalog.jsx";
 
@@ -62,11 +63,15 @@ export function CartProvider({ children }) {
 
       // add(id, qty?, { silent }) — silent skips the toast (used by Buy now)
       add: (id, qty = 1, { silent = false } = {}) => {
+        // guest view before launch: nothing goes in the cart, the launch popup explains why
+        if (isPreLaunch()) return openLaunchPopup("order");
         setItems((c) => ({ ...c, [id]: clamp((c[id] || 0) + qty) }));
         if (!silent) showToast({ kind: "added", product: find(id), title: "Added to cart" });
       },
       setQty: (id, qty) =>
-        setItems((c) => {
+        isPreLaunch() && qty > (items[id] || 0)
+          ? openLaunchPopup("order")
+          : setItems((c) => {
           const next = { ...c };
           const q = clamp(qty);
           if (q <= 0) delete next[id];
@@ -103,6 +108,7 @@ export function CartProvider({ children }) {
       reset: () => setItems({}),
       // put a previous order's items back in the cart
       reorder: (orderItems) => {
+        if (isPreLaunch()) return openLaunchPopup("order");
         setItems((c) => {
           const next = { ...c };
           orderItems.forEach((i) => {

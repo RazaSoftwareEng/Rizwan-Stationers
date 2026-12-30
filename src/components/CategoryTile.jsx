@@ -3,49 +3,54 @@ import { useCutout } from "../useCutout.js";
 import { categoryImages } from "../data/categoryImages.js";
 import CategoryIcon from "./CategoryIcon.jsx";
 
-// A product photo with its white backdrop removed (plain photo until the cut-out is ready)
-function CutImg({ src, className }) {
-  const cut = useCutout(src);
-  return <img src={cut || src} alt="" loading="lazy" className={className + (cut ? " is-cut" : "")} />;
-}
-
-// a soft colour per category, so a page of icons isn't all one colour
-const ACCENTS = ["#1c3363", "#9a6f28", "#8c1d31", "#1f6f6b", "#3d5a8c", "#6b3f87", "#2f7a3e", "#b4532a"];
+// a colour per category, so the section isn't all one colour
+const ACCENTS = ["#2563eb", "#7c3aed", "#db2777", "#0d9488", "#d97706", "#be123c", "#4f46e5", "#0891b2"];
+// fixed colours for the main categories (others get one from their name)
+const FIXED = {
+  "desk-organizers-pen-stand": "#2563eb",
+  "table-set-wooden": "#7c3aed",
+  "office-equipment": "#db2777",
+  "office-table-accessories": "#0d9488",
+  calculators: "#d97706",
+  "diary-note-book": "#be123c",
+  "ballpoint-pen": "#7c3aed",
+  "binder-clips": "#2563eb",
+  "sticky-notes": "#d97706",
+  "bar-code-label-thermal-roll": "#db2777",
+  "paper-products": "#7c3aed",
+  "paper-cutter-scissors": "#0d9488",
+  "magnifying-glass": "#0891b2",
+  "stamp-pads-inks": "#be123c",
+  "rubber-band": "#4f46e5",
+};
 export function categoryAccent(id) {
+  if (FIXED[id]) return FIXED[id];
   let h = 0;
   for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   return ACCENTS[h % ACCENTS.length];
 }
 
-// Home-page category tile, the first that exists:
-//   the category's own picture (uploaded in Admin → Categories), a fixed photo from data/categoryImages.js,
-//   a fan of up to three of its products' photos, or its illustrated icon.
-export default function CategoryTile({ category, products }) {
+// the picture in the circle, first that exists: the category's own picture (Admin → Categories),
+// a fixed photo from data/categoryImages.js, one of its products' photos (white background removed),
+// or its illustration
+function Picture({ category, products }) {
   const fixed = category.image || categoryImages[category.id];
-  const photos = fixed
-    ? []
-    : [
-        ...new Set(
-          products.filter((p) => (p.category === category.id || p.sub === category.id || p.leaf === category.id) && p.images[0]).map((p) => p.images[0]),
-        ),
-      ].slice(0, 3);
-  // middle photo in front, the others behind it to the left and right
-  const order = photos.length === 3 ? [photos[1], photos[0], photos[2]] : photos;
+  const productPhoto = fixed
+    ? null
+    : products.find((p) => (p.category === category.id || p.sub === category.id || p.leaf === category.id) && p.images[0])?.images[0];
+  const cut = useCutout(productPhoto);
+  if (fixed) return <img className="ctile__img ctile__img--cover" src={fixed} alt="" loading="lazy" />;
+  if (productPhoto) return <img className={"ctile__img" + (cut ? " is-cut" : "")} src={cut || productPhoto} alt="" loading="lazy" />;
+  return <CategoryIcon category={category.id} className="cat-icon ctile__icon" />;
+}
 
+export default function CategoryTile({ category, products }) {
   return (
-    <Link to={`/shop?cat=${category.id}`} className="tile">
-      <span className={`tile__pic art--${category.id}` + (fixed ? " tile__pic--photo" : photos.length ? ` tile__pic--fan tile__pic--n${photos.length}` : "")}>
-        {fixed ? (
-          <img src={fixed} alt="" loading="lazy" />
-        ) : photos.length ? (
-          order.map((src, i) => <CutImg key={src} src={src} className={`tile__item tile__item--${photos.length === 1 ? "solo" : ["left", "front", "right"][photos.length === 2 ? i * 2 : i]}`} />)
-        ) : (
-          <span className="tile__art" style={{ "--accent": categoryAccent(category.id) }}>
-            <CategoryIcon category={category.id} />
-          </span>
-        )}
+    <Link to={`/shop?cat=${category.id}`} className="ctile" style={{ "--accent": categoryAccent(category.id) }}>
+      <span className="ctile__circle">
+        <Picture category={category} products={products} />
       </span>
-      <span className="tile__name">{category.name}</span>
+      <span className="ctile__name">{category.name}</span>
     </Link>
   );
 }

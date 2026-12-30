@@ -5,6 +5,7 @@ import { useCatalog } from "../catalog.jsx";
 import { shop } from "../data/shop.js";
 import Icon from "./Icon.jsx";
 import ThemeToggle from "./ThemeToggle.jsx";
+import LaunchBanner from "./LaunchBanner.jsx";
 import { ordersEnabled } from "../orders.js";
 import CategoryIcon from "./CategoryIcon.jsx";
 
@@ -316,6 +317,7 @@ export default function Header() {
 
   return (
     <>
+      <LaunchBanner />
       <div className="announce">
         <div className="container announce__inner">
           <p className="announce__notice">

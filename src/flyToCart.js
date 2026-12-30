@@ -1,3 +1,5 @@
+import { isPreLaunch } from "./launch.js";
+
 // "Fly to cart": a copy of the product photo arcs from where it was added
 // into the header cart icon, which then gives a little bounce.
 // The header cart button carries `data-cart-target`.
@@ -18,6 +20,8 @@ function bumpCart(target) {
 }
 
 export function flyToCart(sourceEl) {
+  // guest view before launch: nothing is added, so nothing flies
+  if (isPreLaunch()) return;
   const target = document.querySelector("[data-cart-target]");
   if (!target) return;
   const to = target.getBoundingClientRect();
